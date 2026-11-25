@@ -539,6 +539,7 @@ function loadConfig() {
   const config = vscode.workspace.getConfiguration("ccComment");
   const userTags = config.get<Record<string, TagValue>>("tags") || {};
   const disableDefaults = config.get<boolean>("disableDefaultTags") || false;
+  const caseSensitive = config.get<boolean>("tagsCaseSensitive", true);
   ignoreWarningPatterns = config.get<string[]>("ignoreWarning", []);
   ignoreAggressivePatterns = config.get<string[]>("ignoreAggressive", []);
 
@@ -587,7 +588,7 @@ function loadConfig() {
 
     const escaped = escapeRegex(tag);
     const pattern = isWordTag(tag) ? `${escaped}\\b` : escaped;
-    const flags = isWordTag(tag) ? "i" : "";
+    const flags = isWordTag(tag) && !caseSensitive ? "i" : "";
     tagRegexes.push({ tag, regex: new RegExp(pattern, flags) });
   }
 }

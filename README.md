@@ -87,6 +87,7 @@ Write a tag right after your comment marker:
   },
   "BUG": { "color": "#FF3B3B", "bold": true, "error": true, "errorColor": "red", "errorWarning": true }
 },
+"ccComment.tagsCaseSensitive": true,
 "ccComment.ignoreWarning": [],
 "ccComment.ignoreAggressive": ["ios/**", "macos/**"],
 "ccComment.showSideBarCount": true,
@@ -113,6 +114,21 @@ Each value is either a plain hex string, or an object with any of:
 | `error`             | boolean | enable diagnostics for this tag                                                                  |
 | `errorColor`        | string  | `"blue"` = Information, `"yellow"` = Warning, `"red"` = Error                                    |
 | `errorWarning`      | boolean | create a native VS Code diagnostic; shown in Problems when `ccComment.showInProblems` is enabled |
+
+### Tag case sensitivity
+
+Letter tags are **case-sensitive by default** (`"ccComment.tagsCaseSensitive": true`),
+so a `TODO` tag matches only `TODO` — not `Todo` or `todo`:
+
+```js
+// TODO: matched
+// Todo: not matched
+// todo: not matched
+```
+
+Set `"ccComment.tagsCaseSensitive": false` to match letter tags
+case-insensitively, so `TODO`, `Todo` and `todo` all trigger the `TODO` tag.
+Symbol tags (`!`, `?`, `*`, …) have no letter case and are unaffected.
 
 ### Controlling which paths are checked
 
@@ -178,6 +194,8 @@ rescanning the workspace.
   `"ccComment.disableDefaultTags": true` to use only your own tags.
 - Letter tags (like `TODO`) match as a whole word, so `TODOING` won't
   falsely trigger.
+- Letter tags are case-sensitive by default; see
+  [Tag case sensitivity](#tag-case-sensitivity) to change this.
 - Symbol tags (`!`, `?`, `*`) match right after the comment marker, with or
   without a space: `//!` and `// !` both work.
 - Tags that repeat the comment marker itself (like `////`) are matched from
