@@ -622,6 +622,132 @@ function hasDisableErrorsDirective(
   return false;
 }
 
+interface CommentSpan {
+  start: number; // offset of opening token
+  end: number; // offset just past the closing token (or EOF)
+  kind: "line" | "block";
+  token: string; // opening token
+}
+
+const NO_STRING_LANGUAGES = new Set([
+  "html",
+  "xml",
+  "markdown",
+  "vb",
+  "lisp",
+  "clojure",
+  "scheme",
+  "tex",
+  "latex",
+  "bat",
+  "ini",
+  "erlang",
+  "matlab",
+  "asm",
+  "ada",
+  "pascal",
+]);
+const NESTED_BLOCK_LANGUAGES = new Set([
+  "dart",
+  "rust",
+  "swift",
+  "kotlin",
+  "scala",
+  "haskell",
+  "elm",
+]);
+
+// Lexes the document once so comment tokens inside strings are ignored and
+// block comments only start where a real comment starts.
+function scanComments(
+  text: string,
+  tokens: NonNullable<ReturnType<typeof commentTokensForLanguage>>,
+  languageId: string,
+): CommentSpan[] {
+  const spans: CommentSpan[] = [];
+  const useStrings = !NO_STRING_LANGUAGES.has(languageId);
+  const nested = NESTED_BLOCK_LANGUAGES.has(languageId);
+  const isWord = (c: string | undefined) => !!c && /\w/.test(c);
+  let i = 0;
+
+  while (i < text.length) {
+    // 1. block comment
+    const block = tokens.blockComments.find((b) => text.startsWith(b.start, i));
+    if (block) {
+      let depth = 1;
+      let j = i + block.start.length;
+      while (j < text.length && depth > 0) {
+        if (text.startsWith(block.end, j)) {
+          depth--;
+          j += block.end.length;
+        } else if (
+          nested &&
+          block.start !== block.end &&
+          text.startsWith(block.start, j)
+        ) {
+          depth++;
+          j += block.start.length;
+        } else {
+          j++;
+        }
+      }
+      spans.push({ start: i, end: j, kind: "block", token: block.start });
+      i = j;
+      continue;
+    }
+
+    // 2. line comment (longest token wins; word tokens like REM need boundaries)
+    const line = tokens.lineComments
+      .filter(
+        (t) =>
+          text.startsWith(t, i) &&
+          !(
+            /\w$/.test(t) &&
+            (isWord(text[i - 1]) || isWord(text[i + t.length]))
+          ),
+      )
+      .sort((a, b) => b.length - a.length)[0];
+    if (line) {
+      let j = text.indexOf("\n", i);
+      if (j === -1) j = text.length;
+      spans.push({ start: i, end: j, kind: "line", token: line });
+      i = j;
+      continue;
+    }
+
+    // 3. string literal: skip it so comment tokens inside are ignored
+    const ch = text[i];
+    if (
+      useStrings &&
+      (ch === '"' || ch === "'" || ch === "`") &&
+      !(languageId === "rust" && ch === "'") // lifetimes / char literals
+    ) {
+      const q3 = ch.repeat(3);
+      if (ch !== "`" && text.startsWith(q3, i)) {
+        const close = text.indexOf(q3, i + 3);
+        i = close === -1 ? text.length : close + 3;
+        continue;
+      }
+      let j = i + 1;
+      while (j < text.length) {
+        const c = text[j];
+        if (c === "\\") j += 2;
+        else if (c === ch) {
+          j++;
+          break;
+        } else if (c === "\n" && ch !== "`")
+          break; // unterminated: stop at EOL
+        else j++;
+      }
+      i = j;
+      continue;
+    }
+
+    i++;
+  }
+  return spans;
+}
+
 function updateDocument(doc: vscode.TextDocument, editor?: vscode.TextEditor) {
   if (doc.uri.scheme === "git") return;
   if (isExcludedFromWorkspaceScan(doc.uri)) {
@@ -645,20 +771,17 @@ function updateDocument(doc: vscode.TextDocument, editor?: vscode.TextEditor) {
   }
   const diagnostics: vscode.Diagnostic[] = [];
 
-  // --- Single-line comments ---
-  for (let i = 0; i < doc.lineCount; i++) {
-    const lineText = doc.lineAt(i).text;
+  const text = doc.getText();
+  const spans = scanComments(text, tokens, doc.languageId);
 
-    let commentStart = -1;
-    let matchedToken = "";
-    for (const token of tokens.lineComments) {
-      const idx = lineText.indexOf(token);
-      if (idx !== -1 && (commentStart === -1 || idx < commentStart)) {
-        commentStart = idx;
-        matchedToken = token;
-      }
-    }
-    if (commentStart === -1) continue;
+  // --- Single-line comments ---
+  for (const span of spans) {
+    if (span.kind !== "line") continue;
+    const pos = doc.positionAt(span.start);
+    const i = pos.line;
+    const lineText = doc.lineAt(i).text;
+    const commentStart = pos.character;
+    const matchedToken = span.token;
 
     const afterToken = lineText.slice(commentStart + matchedToken.length);
     const trimmedAfter = afterToken.replace(/^\s*/, "");
@@ -731,16 +854,12 @@ function updateDocument(doc: vscode.TextDocument, editor?: vscode.TextEditor) {
   }
 
   // --- Block comments (may span multiple lines) ---
-  const text = doc.getText();
-  for (const block of tokens.blockComments) {
-    let searchFrom = 0;
-    while (true) {
-      const startIdx = text.indexOf(block.start, searchFrom);
-      if (startIdx === -1) break;
-      const endIdxRaw = text.indexOf(block.end, startIdx + block.start.length);
-      const blockEnd =
-        endIdxRaw === -1 ? text.length : endIdxRaw + block.end.length;
-      const blockText = text.slice(startIdx, blockEnd);
+  for (const span of spans) {
+    if (span.kind !== "block") continue;
+    {
+      const block = tokens.blockComments.find((b) => b.start === span.token)!;
+      const startIdx = span.start;
+      const blockText = text.slice(startIdx, span.end);
 
       const innerLines = blockText.split("\n");
       let runningOffset = startIdx;
@@ -800,9 +919,6 @@ function updateDocument(doc: vscode.TextDocument, editor?: vscode.TextEditor) {
           }
         }
       }
-
-      searchFrom = blockEnd;
-      if (endIdxRaw === -1) break;
     }
   }
 
